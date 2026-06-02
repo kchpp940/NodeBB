@@ -160,19 +160,26 @@ UserNotifications.getUnreadCount = async function (uid) {
 	if (parseInt(uid, 10) <= 0) {
 		return 0;
 	}
-	let nids = await db.getSortedSetRevRange(`uid:${uid}:notifications:unread`, 0, 99);
-	nids = await notifications.filterExists(nids);
+	let nids = await db.getSortedSetRevRange(`uid:${uid}:notifications:unread`, 0, -1);
+	const exists = await notifications.filterExists(nids);
+	const orphanNids = nids.filter(nid => !exists.includes(nid));
+	if (orphanNids.length) {
+		await db.sortedSetRemove(`uid:${uid}:notifications:unread`, orphanNids);
+	}
+	nids = exists;
+
+	if (!nids.length) {
+		return 0;
+	}
+
 	const keys = nids.map(nid => `notifications:${nid}`);
 	const notifData = await db.getObjectsFields(keys, ['mergeId']);
 	const mergeIds = notifData.map(n => n.mergeId);
 
-	// Collapse any notifications with identical mergeIds
 	let count = mergeIds.reduce((count, mergeId, idx, arr) => {
-		// A missing (null) mergeId means that notification is counted separately.
 		if (mergeId === null || idx === arr.indexOf(mergeId)) {
 			count += 1;
 		}
-
 		return count;
 	}, 0);
 

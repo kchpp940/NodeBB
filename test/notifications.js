@@ -12,6 +12,7 @@ const topics = require('../src/topics');
 const categories = require('../src/categories');
 const notifications = require('../src/notifications');
 const socketNotifications = require('../src/socket.io/notifications');
+const api = require('../src/api');
 
 const sleep = util.promisify(setTimeout);
 
@@ -164,13 +165,17 @@ describe('Notifications', () => {
 		});
 	});
 
-	it('should not mark anything with invalid uid or nid', (done) => {
+	it('should not mark anything with invalid uid', (done) => {
 		socketNotifications.markRead({ uid: null }, null, (err) => {
 			assert.ifError(err);
-			socketNotifications.markRead({ uid: uid }, null, (err) => {
-				assert.ifError(err);
-				done();
-			});
+			done();
+		});
+	});
+
+	it('should error if notification does not exist when marking read', (done) => {
+		socketNotifications.markRead({ uid: uid }, 'nonexistent_nid_12345', (err) => {
+			assert.equal(err.message, '[[error:no-notification]]');
+			done();
 		});
 	});
 
@@ -187,6 +192,33 @@ describe('Notifications', () => {
 				});
 			});
 		});
+	});
+
+	it('should error if marking read a notification not owned by user', async () => {
+		const otherUid = await user.create({ username: 'otheruser_read_test' });
+		const otherNotif = await notifications.create({
+			bodyShort: 'other user notif read',
+			nid: 'other_user_notif_read_nid_' + Date.now(),
+			path: '/notification/path',
+		});
+		await notifications.push(otherNotif, [otherUid]);
+		await sleep(2000);
+		await assert.rejects(
+			notifications.markRead(otherNotif.nid, uid),
+			{ message: '[[error:no-notification]]' }
+		);
+	});
+
+	it('should not error when marking an already-read notification', async () => {
+		const testNotif = await notifications.create({
+			bodyShort: 'test notif for idempotent read',
+			nid: 'test_idempotent_read_' + Date.now(),
+			path: '/test/path',
+		});
+		await notifications.push(testNotif, [uid]);
+		await sleep(2000);
+		await notifications.markRead(testNotif.nid, uid);
+		await notifications.markRead(testNotif.nid, uid);
 	});
 
 	it('should not mark anything with invalid uid or nid', (done) => {
@@ -206,6 +238,21 @@ describe('Notifications', () => {
 		});
 	});
 
+	it('should error if marking unread a notification not owned by user', async () => {
+		const otherUid = await user.create({ username: 'otheruser_unread_test' });
+		const otherNotif = await notifications.create({
+			bodyShort: 'other user notif',
+			nid: 'other_user_notif_nid',
+			path: '/notification/path',
+		});
+		await notifications.push(otherNotif, [otherUid]);
+		await sleep(2000);
+		await assert.rejects(
+			notifications.markUnread(otherNotif.nid, uid),
+			{ message: '[[error:no-notification]]' }
+		);
+	});
+
 	it('should mark a notification unread', (done) => {
 		socketNotifications.markUnread({ uid: uid }, notification.nid, (err) => {
 			assert.ifError(err);
@@ -223,6 +270,18 @@ describe('Notifications', () => {
 				});
 			});
 		});
+	});
+
+	it('should not error when marking an already-unread notification', async () => {
+		const testNotif = await notifications.create({
+			bodyShort: 'test notif for idempotent unread',
+			nid: 'test_idempotent_unread_' + Date.now(),
+			path: '/test/path',
+		});
+		await notifications.push(testNotif, [uid]);
+		await sleep(2000);
+		await notifications.markUnread(testNotif.nid, uid);
+		await notifications.markUnread(testNotif.nid, uid);
 	});
 
 	it('should mark all notifications read', (done) => {
@@ -245,6 +304,144 @@ describe('Notifications', () => {
 			assert.ifError(err);
 			done();
 		});
+	});
+
+	it('should error if not logged in when marking all read', (done) => {
+		socketNotifications.markAllRead({ uid: 0 }, null, (err) => {
+			assert.equal(err.message, '[[error:no-privileges]]');
+			done();
+		});
+	});
+
+	it('should error if invalid filter is provided to markAllRead', (done) => {
+		socketNotifications.markAllRead({ uid: uid }, { filter: 'nonexistent_filter_type' }, (err) => {
+			assert.equal(err.message, '[[error:invalid-data]]');
+			done();
+		});
+	});
+
+	it('should error if whitespace-only filter is provided to markAllRead', (done) => {
+		socketNotifications.markAllRead({ uid: uid }, { filter: '   ' }, (err) => {
+			assert.equal(err.message, '[[error:invalid-data]]');
+			done();
+		});
+	});
+
+	it('should return full result { marked, orphans } from markAllRead', async () => {
+		const result = await api.notifications.markAllRead({ uid: uid }, {});
+		assert.strictEqual(result.marked, 0);
+		assert(Array.isArray(result.orphans));
+	});
+
+	it('should return marked=0 when no unread notifications match filter', async () => {
+		const followNotif = await notifications.create({
+			bodyShort: 'follow notif for zero test',
+			nid: 'test_zero_follow_' + Date.now(),
+			path: '/test/path',
+			type: 'follow',
+		});
+		await notifications.push(followNotif, [uid]);
+		await sleep(2000);
+
+		const result = await api.notifications.markAllRead({ uid: uid }, { filter: 'upvote' });
+		assert.strictEqual(result.marked, 0);
+		assert(Array.isArray(result.orphans));
+
+		const stillUnread = await db.isSortedSetMember(`uid:${uid}:notifications:unread`, followNotif.nid);
+		assert(stillUnread);
+	});
+
+	it('should mark all read with valid filter type', async () => {
+		const followNotif = await notifications.create({
+			bodyShort: 'follow notif',
+			nid: 'test_follow_filter_' + Date.now(),
+			path: '/test/path',
+			type: 'follow',
+		});
+		const upvoteNotif = await notifications.create({
+			bodyShort: 'upvote notif',
+			nid: 'test_upvote_filter_' + Date.now(),
+			path: '/test/path',
+			type: 'upvote',
+		});
+		await notifications.push(followNotif, [uid]);
+		await notifications.push(upvoteNotif, [uid]);
+		await sleep(2000);
+
+		const countBefore = await user.notifications.getUnreadCount(uid);
+		assert(countBefore >= 2);
+
+		const result = await api.notifications.markAllRead({ uid: uid }, { filter: 'follow' });
+		assert.strictEqual(result.marked, 1);
+
+		const countAfter = await user.notifications.getUnreadCount(uid);
+		assert.strictEqual(countAfter, countBefore - 1);
+
+		const isUpvoteUnread = await db.isSortedSetMember(`uid:${uid}:notifications:unread`, upvoteNotif.nid);
+		assert(isUpvoteUnread);
+
+		const isFollowRead = await db.isSortedSetMember(`uid:${uid}:notifications:read`, followNotif.nid);
+		assert(isFollowRead);
+	});
+
+	it('should return correct unread count after markAllRead with filter', async () => {
+		const n1 = await notifications.create({
+			bodyShort: 'upvote 1',
+			nid: 'test_count_upvote1_' + Date.now(),
+			path: '/test/path',
+			type: 'upvote',
+		});
+		const n2 = await notifications.create({
+			bodyShort: 'upvote 2',
+			nid: 'test_count_upvote2_' + Date.now(),
+			path: '/test/path',
+			type: 'upvote',
+		});
+		await notifications.push(n1, [uid]);
+		await notifications.push(n2, [uid]);
+		await sleep(2000);
+
+		const countBefore = await user.notifications.getUnreadCount(uid);
+		await api.notifications.markAllRead({ uid: uid }, { filter: 'upvote' });
+
+		const countAfter = await user.notifications.getUnreadCount(uid);
+		assert.strictEqual(countAfter, countBefore - 2);
+	});
+
+	it('should accept notificationType_ prefixed filter in markAllRead', async () => {
+		const notif = await notifications.create({
+			bodyShort: 'follow prefixed',
+			nid: 'test_follow_prefix_' + Date.now(),
+			path: '/test/path',
+			type: 'follow',
+		});
+		await notifications.push(notif, [uid]);
+		await sleep(2000);
+
+		const result = await api.notifications.markAllRead({ uid: uid }, { filter: 'notificationType_follow' });
+		assert.strictEqual(result.marked, 1);
+	});
+
+	it('should clean orphan nids during markAllRead and include them in result', async () => {
+		const validNotif = await notifications.create({
+			bodyShort: 'valid notif for orphan test',
+			nid: 'valid_orphan_test_' + Date.now(),
+			path: '/test/path',
+		});
+		const orphanNid = 'orphan_nid_test_' + Date.now();
+		await notifications.push(validNotif, [uid]);
+		await db.sortedSetAdd(`uid:${uid}:notifications:unread`, Date.now(), orphanNid);
+		await sleep(2000);
+
+		const unreadBefore = await db.sortedSetCard(`uid:${uid}:notifications:unread`);
+		assert.strictEqual(unreadBefore, 2);
+
+		const result = await notifications.markAllRead(uid);
+		assert.strictEqual(result.marked, 1);
+		assert(result.orphans.includes(orphanNid));
+
+		const orphanStillExists = await db.isSortedSetMember(`uid:${uid}:notifications:unread`, orphanNid);
+		assert.strictEqual(orphanStillExists, false);
 	});
 
 	it('should link to the first unread post in a watched topic', async () => {

@@ -13,9 +13,8 @@ define('forum/notifications', ['components', 'notifications'], function (compone
 		notifications.handleUnreadButton(listEl);
 
 		components.get('notifications/mark_all').on('click', function () {
-			notifications.markAllRead(ajaxify.data.selectedFilter.filter, function () {
-				components.get('notifications/item').removeClass('unread');
-			});
+			const filter = ajaxify.data.selectedFilter && ajaxify.data.selectedFilter.filter || '';
+			notifications.markAllRead(filter);
 		});
 	};
 
