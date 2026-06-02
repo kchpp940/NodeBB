@@ -619,3 +619,23 @@ Out.undo.announce = enabledCheck(async (type, id, tid) => {
 		},
 	});
 });
+
+Out.onTopicMove = enabledCheck(async (moveContext) => {
+	const { tid, fromCid, toCid, uid, mainPid, deleted } = moveContext;
+
+	if (deleted) {
+		return;
+	}
+
+	if (utils.isNumber(fromCid) && parseInt(fromCid, 10) !== -1) {
+		await Out.undo.announce('cid', fromCid, tid);
+	}
+
+	if (utils.isNumber(toCid) && parseInt(toCid, 10) === -1) {
+		await Out.remove.context(uid, tid);
+		await Out.delete.note(uid, mainPid);
+	} else {
+		await Out.move.context(uid, tid);
+		await Out.announce.topic(tid);
+	}
+});

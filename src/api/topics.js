@@ -2,7 +2,6 @@
 
 const user = require('../user');
 const topics = require('../topics');
-const categories = require('../categories');
 const posts = require('../posts');
 const meta = require('../meta');
 const privileges = require('../privileges');
@@ -315,7 +314,6 @@ topicsAPI.move = async (caller, { tid, cid }) => {
 	}
 
 	const uids = await user.getUidsFromSet('users:online', 0, -1);
-	const cids = [parseInt(cid, 10)];
 
 	await batch.processArray(tids, async (tids) => {
 		await Promise.all(tids.map(async (tid) => {
@@ -329,29 +327,20 @@ topicsAPI.move = async (caller, { tid, cid }) => {
 					throw new Error(`[[error:cant-move-topic-too-many-posts, ${maxOwnerPosts}]]`);
 				}
 			}
+			const oldCid = topicData.cid;
 			topicData.toCid = cid;
-			if (!cids.includes(topicData.cid)) {
-				cids.push(topicData.cid);
-			}
-			await topics.tools.move(tid, {
+			const moveContext = await topics.tools.move(tid, {
 				cid,
 				uid: caller.uid,
 			});
 
-			const notifyUids = await privileges.categories.filterUids('topics:read', topicData.cid, uids);
+			const notifyUids = await privileges.categories.filterUids('topics:read', cid, uids);
 			socketHelpers.emitToUids('event:topic_moved', topicData, notifyUids);
 			if (!topicData.deleted) {
 				socketHelpers.sendNotificationToTopicOwner(tid, caller.uid, 'move', 'notifications:moved-your-topic');
 
 				setImmediate(() => {
-					if (utils.isNumber(cid) && parseInt(cid, 10) === -1) {
-						activitypub.out.remove.context(caller.uid, tid); // 7888-style
-						activitypub.out.delete.note(caller.uid, topicData.mainPid); // 1b12-style
-					} else {
-						activitypub.out.move.context(caller.uid, tid);
-						activitypub.out.announce.topic(tid);
-					}
-					activitypub.out.undo.announce('cid', topicData.cid, tid); // microblogs
+					activitypub.out.onTopicMove(moveContext);
 				});
 			}
 
@@ -360,11 +349,9 @@ topicsAPI.move = async (caller, { tid, cid }) => {
 				uid: caller.uid,
 				ip: caller.ip,
 				tid: tid,
-				fromCid: topicData.cid,
+				fromCid: oldCid,
 				toCid: cid,
 			});
 		}));
 	}, { batch: 10 });
-
-	await categories.onTopicsMoved(cids);
 };

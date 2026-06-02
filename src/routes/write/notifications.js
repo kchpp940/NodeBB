@@ -14,8 +14,6 @@ module.exports = function () {
 
 	setupApiRoute(router, 'get', '/:nid?', [...middlewares], controllers.write.notifications.get);
 
-	setupApiRoute(router, 'put', '/read', [...middlewares], controllers.write.notifications.markAllRead);
-
 	setupApiRoute(router, 'put', '/:nid/read', [...middlewares], controllers.write.notifications.markRead);
 
 	setupApiRoute(router, 'delete', '/:nid/read', [...middlewares], controllers.write.notifications.markUnread);

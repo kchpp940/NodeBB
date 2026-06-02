@@ -208,7 +208,7 @@ chatsAPI.mark = async (caller, data) => {
 		socketHelpers.emitToUids('event:chats.markedAsRead', { roomId: roomId }, [caller.uid]);
 		const nids = await user.notifications.getUnreadByField(caller.uid, 'roomId', [roomId]);
 		await notifications.markReadMultiple(nids, caller.uid);
-		await user.notifications.pushCount(caller.uid);
+		user.notifications.pushCount(caller.uid);
 	}
 
 	socketHelpers.emitToUids('event:chats.mark', { roomId, state }, [caller.uid]);

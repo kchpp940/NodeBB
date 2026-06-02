@@ -390,38 +390,8 @@ Notifications.rescind = async function (nids) {
 	plugins.hooks.fire('action:notifications.rescind', { nids });
 };
 
-async function validateAndTransitionRead(nid, uid, direction) {
-	const [exists, isInUnread, isInRead] = await Promise.all([
-		db.isSortedSetMember('notifications', nid),
-		db.isSortedSetMember(`uid:${uid}:notifications:unread`, nid),
-		db.isSortedSetMember(`uid:${uid}:notifications:read`, nid),
-	]);
-	if (!exists) {
-		throw new Error('[[error:no-notification]]');
-	}
-	if (!isInUnread && !isInRead) {
-		throw new Error('[[error:no-notification]]');
-	}
-	if (direction === 'read') {
-		if (!isInUnread) {
-			return null;
-		}
-		return { nid, from: 'unread', to: 'read' };
-	} else if (direction === 'unread') {
-		if (!isInRead) {
-			return null;
-		}
-		return { nid, from: 'read', to: 'unread' };
-	}
-	return null;
-}
-
 Notifications.markRead = async function (nid, uid) {
 	if (parseInt(uid, 10) <= 0 || !nid) {
-		return;
-	}
-	const transition = await validateAndTransitionRead(nid, uid, 'read');
-	if (!transition) {
 		return;
 	}
 	await Notifications.markReadMultiple([nid], uid);
@@ -431,11 +401,10 @@ Notifications.markUnread = async function (nid, uid) {
 	if (!(parseInt(uid, 10) > 0) || !nid) {
 		return;
 	}
-	const transition = await validateAndTransitionRead(nid, uid, 'unread');
-	if (!transition) {
-		return;
-	}
 	const notification = await db.getObject(`notifications:${nid}`);
+	if (!notification) {
+		throw new Error('[[error:no-notification]]');
+	}
 	notification.datetime = notification.datetime || Date.now();
 
 	await Promise.all([
@@ -452,125 +421,45 @@ Notifications.markReadMultiple = async function (nids, uid) {
 
 	let notificationKeys = nids.map(nid => `notifications:${nid}`);
 	let mergeIds = await db.getObjectsFields(notificationKeys, ['mergeId']);
+	// Isolate mergeIds and find related notifications
 	mergeIds = _.uniq(mergeIds.map(set => set.mergeId));
 
 	const relatedNids = await Notifications.findRelated(mergeIds, `uid:${uid}:notifications:unread`);
-	const allNids = _.union(nids, relatedNids);
+	notificationKeys = _.union(nids, relatedNids).map(nid => `notifications:${nid}`);
 
-	const { transitions } = await batchValidateAndTransitionRead(allNids, uid);
-	if (!transitions.length) {
-		return;
-	}
+	let notificationData = await db.getObjectsFields(notificationKeys, ['nid', 'datetime']);
+	notificationData = notificationData.filter(n => n && n.nid);
 
-	const toMark = transitions.map(t => t.nid);
-	const datetimes = transitions.map(t => t.datetime);
+	nids = notificationData.map(n => n.nid);
+	const datetimes = notificationData.map(n => (n && n.datetime) || Date.now());
 	await Promise.all([
-		db.sortedSetRemove(`uid:${uid}:notifications:unread`, toMark),
-		db.sortedSetAdd(`uid:${uid}:notifications:read`, datetimes, toMark),
+		db.sortedSetRemove(`uid:${uid}:notifications:unread`, nids),
+		db.sortedSetAdd(`uid:${uid}:notifications:read`, datetimes, nids),
 	]);
 };
 
-async function batchValidateAndTransitionRead(nids, uid, filter = '') {
-	if (!nids.length) {
-		return { transitions: [], orphans: [] };
-	}
-	const nidList = nids.filter(Boolean);
-	const [exists, inUnread] = await Promise.all([
-		db.isSortedSetMembers('notifications', nidList),
-		db.isSortedSetMembers(`uid:${uid}:notifications:unread`, nidList),
-	]);
-
-	const validNids = [];
-	const orphans = [];
-	nidList.forEach((nid, idx) => {
-		if (!exists[idx]) {
-			orphans.push(nid);
-		} else if (inUnread[idx]) {
-			validNids.push(nid);
-		}
-	});
-
-	if (orphans.length) {
-		await db.sortedSetRemove(`uid:${uid}:notifications:unread`, orphans);
-	}
-
-	if (!validNids.length) {
-		return { transitions: [], orphans };
-	}
-
-	let transitionNids = validNids;
-	if (filter !== '') {
-		const typePrefix = 'notificationType_';
-		const shortFilter = filter.startsWith(typePrefix) ? filter.slice(typePrefix.length) : filter;
-		const keys = validNids.map(nid => `notifications:${nid}`);
-		const types = await db.getObjectsFields(keys, ['nid', 'type', 'datetime']);
-		transitionNids = types
-			.filter(n => {
-				if (!n || !n.nid || !n.type) {
-					return false;
-				}
-				const shortType = n.type.startsWith(typePrefix) ? n.type.slice(typePrefix.length) : n.type;
-				return shortType === shortFilter;
-			})
-			.map(n => n.nid);
-	}
-
-	if (!transitionNids.length) {
-		return { transitions: [], orphans };
-	}
-
-	const keys = transitionNids.map(nid => `notifications:${nid}`);
-	const datetimes = await db.getObjectsFields(keys, ['datetime']);
-	const transitions = transitionNids.map((nid, idx) => ({
-		nid,
-		datetime: (datetimes[idx] && datetimes[idx].datetime) || Date.now(),
-	}));
-
-	return { transitions, orphans };
-}
-
 Notifications.markAllRead = async function (uid, filter = '') {
-	if (parseInt(uid, 10) <= 0) {
-		return { marked: 0, orphans: [] };
-	}
-	if (filter !== '') {
-		if (typeof filter !== 'string' || !filter.trim()) {
-			throw new Error('[[error:invalid-data]]');
-		}
-		const validTypes = await Notifications.getAllNotificationTypes();
-		const typePrefix = 'notificationType_';
-		const shortFilter = filter.startsWith(typePrefix) ? filter.slice(typePrefix.length) : filter;
-		const isValid = validTypes.some(t => {
-			const shortType = t.startsWith(typePrefix) ? t.slice(typePrefix.length) : t;
-			return shortType === shortFilter;
-		});
-		if (!isValid) {
-			throw new Error('[[error:invalid-data]]');
-		}
-	}
-
-	let marked = 0;
-	let orphans = [];
 	await batch.processSortedSet(`uid:${uid}:notifications:unread`, async (unreadNotifs) => {
-		const nids = unreadNotifs.map(n => n && n.value);
-		const result = await batchValidateAndTransitionRead(nids, uid, filter);
-		if (!result.transitions.length) {
-			orphans = orphans.concat(result.orphans);
-			return;
+		let nids = unreadNotifs.map(n => n && n.value);
+		let datetimes = unreadNotifs.map(n => n && n.score);
+		if (filter !== '') {
+			const notificationKeys = nids.map(nid => `notifications:${nid}`);
+			let notificationData = await db.getObjectsFields(notificationKeys, ['nid', 'type', 'datetime']);
+			notificationData = notificationData.filter(n => n && n.nid && n.type === filter);
+			if (!notificationData.length) {
+				return;
+			}
+			nids = notificationData.map(n => n.nid);
+			datetimes = notificationData.map(n => n.datetime || Date.now());
 		}
-		marked += result.transitions.length;
-		orphans = orphans.concat(result.orphans);
-		const toMark = result.transitions.map(t => t.nid);
-		const datetimes = result.transitions.map(t => t.datetime);
 		await Promise.all([
-			db.sortedSetRemove(`uid:${uid}:notifications:unread`, toMark),
-			db.sortedSetAdd(`uid:${uid}:notifications:read`, datetimes, toMark),
+			db.sortedSetRemove(`uid:${uid}:notifications:unread`, nids),
+			db.sortedSetAdd(`uid:${uid}:notifications:read`, datetimes, nids),
 		]);
 	}, {
 		withScores: true,
 		batch: 500,
 	});
-	return { marked, orphans };
 };
 
 Notifications.prune = async function () {

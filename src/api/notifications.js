@@ -24,20 +24,10 @@ notificationsApi.getCount = async (caller) => {
 
 notificationsApi.markRead = async (caller, { nid }) => {
 	await notifications.markRead(nid, caller.uid);
-	await user.notifications.pushCount(caller.uid);
+	user.notifications.pushCount(caller.uid);
 };
 
 notificationsApi.markUnread = async (caller, { nid }) => {
 	await notifications.markUnread(nid, caller.uid);
-	await user.notifications.pushCount(caller.uid);
-};
-
-notificationsApi.markAllRead = async (caller, data) => {
-	if (!caller.uid) {
-		throw new Error('[[error:no-privileges]]');
-	}
-	const filter = (data && data.filter) || '';
-	const result = await notifications.markAllRead(caller.uid, filter);
-	await user.notifications.pushCount(caller.uid);
-	return result;
+	user.notifications.pushCount(caller.uid);
 };

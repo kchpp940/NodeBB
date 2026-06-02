@@ -171,17 +171,13 @@ define('notifications', [
 	};
 
 	Notifications.markAllRead = function (filter = '') {
-		const data = {};
-		if (filter) {
-			data.filter = filter;
-		}
-		api.put('/notifications/read', data).then((response) => {
-			if (!response || response.marked === 0) {
-				return;
+		socket.emit('notifications.markAllRead', { filter }, function (err) {
+			if (err) {
+				alerts.error(err);
 			}
 			if (filter) {
 				Object.keys(unreadNotifs).forEach(nid => {
-					if (unreadNotifs[nid] && unreadNotifs[nid].type === filter) {
+					if (unreadNotifs[nid].type === filter) {
 						delete unreadNotifs[nid];
 					}
 				});
@@ -189,27 +185,10 @@ define('notifications', [
 				unreadNotifs = {};
 			}
 
-			let notifEls = $('[component="notifications/list"] [data-nid]');
-			if (filter) {
-				const nidSet = new Set(Object.keys(unreadNotifs));
-				notifEls = notifEls.filter(function () {
-					const el = $(this);
-					return !nidSet.has(el.attr('data-nid'));
-				});
-			}
+			const notifEls = $('[component="notifications/list"] [data-nid]');
 			notifEls.removeClass('unread');
 			notifEls.find('.mark-read .unread').addClass('hidden');
 			notifEls.find('.mark-read .read').removeClass('hidden');
-
-			api.get('/notifications/count').then(({ unread }) => {
-				Notifications.updateNotifCount(unread);
-			}).catch(() => {});
-		}).catch((err) => {
-			if (err && err.message) {
-				alerts.error(err.message);
-			} else {
-				alerts.error(err);
-			}
 		});
 	};
 

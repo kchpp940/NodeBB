@@ -30,8 +30,3 @@ Notifications.markUnread = async (req, res) => {
 	await api.notifications.markUnread(req, { ...req.params });
 	helpers.formatApiResponse(200, res);
 };
-
-Notifications.markAllRead = async (req, res) => {
-	const data = await api.notifications.markAllRead(req, { ...req.body });
-	helpers.formatApiResponse(200, res, data);
-};

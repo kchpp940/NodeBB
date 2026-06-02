@@ -1,6 +1,7 @@
 'use strict';
 
 const user = require('../user');
+const notifications = require('../notifications');
 const api = require('../api');
 
 const sockets = require('.');
@@ -51,8 +52,9 @@ SocketNotifs.markUnread = async function (socket, nid) {
 };
 
 SocketNotifs.markAllRead = async function (socket, data) {
-	sockets.warnDeprecated(socket, 'PUT /api/v3/notifications/read');
-	return await api.notifications.markAllRead(socket, data);
+	const filter = data && data.filter ? data.filter : '';
+	await notifications.markAllRead(socket.uid, filter);
+	user.notifications.pushCount(socket.uid);
 };
 
 require('../promisify')(SocketNotifs);

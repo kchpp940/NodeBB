@@ -173,7 +173,7 @@ module.exports = function (Posts) {
 		}
 		const cid = await getCid(data.type, data);
 		const uids = await getNotificationUids(cid);
-		await Promise.all(uids.map(uid => user.notifications.pushCount(uid)));
+		uids.forEach(uid => user.notifications.pushCount(uid));
 	}
 
 	async function getNotificationUids(cid) {
