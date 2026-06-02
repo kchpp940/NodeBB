@@ -5,7 +5,6 @@ const topics = require('../../topics');
 const categories = require('../../categories');
 const privileges = require('../../privileges');
 const events = require('../../events');
-const activitypub = require('../../activitypub');
 
 const api = require('../../api');
 const sockets = require('..');
@@ -37,11 +36,9 @@ module.exports = function (SocketTopics) {
 		const tids = await categories.getAllTopicIds(data.currentCid, 0, -1);
 		data.uid = socket.uid;
 		await async.eachLimit(tids, 50, async (tid) => {
-			const moveContext = await topics.tools.move(tid, data);
-			setImmediate(() => {
-				activitypub.out.onTopicMove(moveContext);
-			});
+			await topics.tools.move(tid, data);
 		});
+		await categories.onTopicsMoved([data.currentCid, data.cid]);
 		await events.log({
 			type: `topic-move-all`,
 			uid: socket.uid,

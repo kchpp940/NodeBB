@@ -15,6 +15,7 @@ define('forum/chats/events', [
 		'event:chats.roomRename': onRoomRename,
 		'event:chats.mark': markChatState,
 		'event:chats.typing': onChatTyping,
+		'event:chats.roomLeave': onRoomLeave,
 	};
 	let chatNavWrapper = null;
 
@@ -111,6 +112,28 @@ define('forum/chats/events', [
 			return;
 		}
 		chatModule.updateTypingUserList($(`[component="chat/main-wrapper"][data-roomid="${data.roomId}"]`), data);
+	}
+
+	function onRoomLeave({ roomId }) {
+		if (!ajaxify.data.template.chats) {
+			return;
+		}
+		const roomEl = chatNavWrapper.find(`[data-roomid="${roomId}"]`);
+		const nextHr = roomEl.next('hr');
+		roomEl.remove();
+		nextHr.remove();
+
+		const mainWrapper = $(`[component="chat/main-wrapper"][data-roomid="${roomId}"]`);
+		if (mainWrapper.length) {
+			const uuid = mainWrapper.closest('.chat-modal').attr('data-uuid');
+			if (uuid) {
+				chatModule.close(uuid);
+			}
+		}
+
+		if (parseInt(ajaxify.data.roomId, 10) === parseInt(roomId, 10)) {
+			ajaxify.go('user/' + app.user.userslug + '/chats');
+		}
 	}
 
 	return Events;

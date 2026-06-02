@@ -117,11 +117,19 @@ module.exports = function (Messaging) {
 		Messaging.notifyUsersInRoom(uid, roomId, message);
 	};
 
-	Messaging.addRoomToUsers = async (roomId, uids, timestamp) => {
+	Messaging.addRoomToUsers = async (roomId, uids, timestamp, skipMembershipCheck = false) => {
 		if (!uids.length) {
 			return;
 		}
-		const keys = _.uniq(uids).map(uid => `uid:${uid}:chat:rooms`);
+		uids = _.uniq(uids);
+		if (!skipMembershipCheck) {
+			const inRoom = await Messaging.isUsersInRoom(uids, roomId);
+			uids = uids.filter((uid, index) => inRoom[index]);
+			if (!uids.length) {
+				return;
+			}
+		}
+		const keys = uids.map(uid => `uid:${uid}:chat:rooms`);
 		await db.sortedSetsAdd(keys, timestamp, roomId);
 	};
 

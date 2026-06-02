@@ -1,7 +1,6 @@
 'use strict';
 
 const _ = require('lodash');
-const winston = require('winston');
 
 const db = require('../database');
 const topics = require('.');
@@ -246,145 +245,54 @@ module.exports = function (Topics) {
 			throw new Error('[[error:cant-move-topic-to-from-remote-categories]]');
 		}
 
-		const oldCid = topicData.cid;
 		const tags = await Topics.getTopicTags(tid);
-
-		const oldSortedSets = [
-			`cid:${oldCid}:tids`,
-			`cid:${oldCid}:tids:create`,
-			`cid:${oldCid}:tids:pinned`,
-			`cid:${oldCid}:tids:posts`,
-			`cid:${oldCid}:tids:votes`,
-			`cid:${oldCid}:tids:views`,
-			`cid:${oldCid}:tids:lastposttime`,
-			`cid:${oldCid}:recent_tids`,
-			`cid:${oldCid}:uid:${topicData.uid}:tids`,
-			...tags.map(tag => `cid:${oldCid}:tag:${tag}:topics`),
-		];
-
-		const oldScores = await db.sortedSetsScore(oldSortedSets, tid);
+		await db.sortedSetsRemove([
+			`cid:${topicData.cid}:tids`,
+			`cid:${topicData.cid}:tids:create`,
+			`cid:${topicData.cid}:tids:pinned`,
+			`cid:${topicData.cid}:tids:posts`,
+			`cid:${topicData.cid}:tids:votes`,
+			`cid:${topicData.cid}:tids:views`,
+			`cid:${topicData.cid}:tids:lastposttime`,
+			`cid:${topicData.cid}:recent_tids`,
+			`cid:${topicData.cid}:uid:${topicData.uid}:tids`,
+			...tags.map(tag => `cid:${topicData.cid}:tag:${tag}:topics`),
+		], tid);
 
 		topicData.postcount = topicData.postcount || 0;
 		const votes = topicData.upvotes - topicData.downvotes;
-		const now = Date.now();
 
-		const newSortedSets = [
+		const bulk = [
 			[`cid:${cid}:tids:lastposttime`, topicData.lastposttime, tid],
 			[`cid:${cid}:uid:${topicData.uid}:tids`, topicData.timestamp, tid],
-			[`cid:${cid}:recent_tids`, now, tid],
 			...tags.map(tag => [`cid:${cid}:tag:${tag}:topics`, topicData.timestamp, tid]),
 		];
 		if (topicData.pinned) {
-			newSortedSets.push([`cid:${cid}:tids:pinned`, now, tid]);
+			bulk.push([`cid:${cid}:tids:pinned`, Date.now(), tid]);
 		} else {
-			newSortedSets.push([`cid:${cid}:tids`, topicData.lastposttime, tid]);
-			newSortedSets.push([`cid:${cid}:tids:create`, topicData.timestamp, tid]);
-			newSortedSets.push([`cid:${cid}:tids:posts`, topicData.postcount, tid]);
-			newSortedSets.push([`cid:${cid}:tids:votes`, votes, tid]);
-			newSortedSets.push([`cid:${cid}:tids:views`, topicData.viewcount, tid]);
+			bulk.push([`cid:${cid}:tids`, topicData.lastposttime, tid]);
+			bulk.push([`cid:${cid}:tids:create`, topicData.timestamp, tid]);
+			bulk.push([`cid:${cid}:tids:posts`, topicData.postcount, tid]);
+			bulk.push([`cid:${cid}:tids:votes`, votes, tid]);
+			bulk.push([`cid:${cid}:tids:views`, topicData.viewcount, tid]);
 		}
+		await db.sortedSetAddBulk(bulk);
 
-		const newSortedSetsRemoveBulk = newSortedSets.map(([key, score, value]) => [key, value]);
+		const oldCid = topicData.cid;
+		await categories.moveRecentReplies(tid, oldCid, cid);
 
-		const rollback = [];
-		const rollbackErrors = [];
-		let phase = 'init';
-
-		try {
-			phase = 'add-new-sorted-sets';
-			await db.sortedSetAddBulk(newSortedSets);
-			rollback.push({
-				name: 'remove-new-sorted-sets',
-				fn: async () => {
-					await db.sortedSetRemoveBulk(newSortedSetsRemoveBulk);
-				},
-			});
-
-			phase = 'move-recent-replies';
-			await categories.moveRecentReplies(tid, oldCid, cid);
-			rollback.push({
-				name: 'move-recent-replies-reverse',
-				fn: async () => {
-					await categories.moveRecentReplies(tid, cid, oldCid);
-				},
-			});
-
-			phase = 'remove-old-sorted-sets';
-			await db.sortedSetsRemove(oldSortedSets, tid);
-			rollback.push({
-				name: 'restore-old-sorted-sets',
-				fn: async () => {
-					const validSets = [];
-					const validScores = [];
-					for (let i = 0; i < oldSortedSets.length; i += 1) {
-						if (oldScores[i] !== null && oldScores[i] !== undefined) {
-							validSets.push(oldSortedSets[i]);
-							validScores.push(oldScores[i]);
-						}
-					}
-					if (validSets.length) {
-						await db.sortedSetsAdd(validSets, validScores, tid);
-					}
-				},
-			});
-
-			phase = 'update-topic-hash';
-			await Topics.setTopicFields(tid, {
+		await Promise.all([
+			Topics.setTopicFields(tid, {
 				cid: cid,
 				oldCid: oldCid,
-			});
-			rollback.push({
-				name: 'restore-topic-hash',
-				fn: async () => {
-					await Topics.setTopicFields(tid, {
-						cid: oldCid,
-						oldCid: undefined,
-					});
-				},
-			});
+			}),
+			Topics.updateCategoryTagsCount([oldCid, cid], tags),
+			Topics.events.log(tid, { type: 'move', uid: data.uid, fromCid: oldCid }),
+		]);
 
-			phase = 'update-category-tags-count';
-			await Topics.updateCategoryTagsCount([oldCid, cid], tags);
-			rollback.push({
-				name: 'reverse-category-tags-count',
-				fn: async () => {
-					await Topics.updateCategoryTagsCount([cid, oldCid], tags);
-				},
-			});
-
-			phase = 'log-event';
-			await Topics.events.log(tid, { type: 'move', uid: data.uid, fromCid: oldCid });
-
-			phase = 'update-stats';
-			await categories.onTopicsMoved([oldCid, cid]);
-
-			phase = 'update-recent';
-			await Topics.updateRecent(tid, topicData.lastposttime);
-		} catch (err) {
-			for (let i = rollback.length - 1; i >= 0; i -= 1) {
-				const step = rollback[i];
-				try {
-					await step.fn();
-				} catch (rollbackErr) {
-					rollbackErr.rollbackStep = step.name;
-					rollbackErr.rollbackIndex = i;
-					rollbackErr.failedPhase = phase;
-					rollbackErrors.push(rollbackErr);
-					winston.warn(`[topicTools.move] rollback step "${step.name}" (${i}) failed during phase "${phase}": ${rollbackErr.message}`);
-				}
-			}
-
-			if (rollbackErrors.length) {
-				const moveErr = new Error(`topic move failed during phase "${phase}": ${err.message}. ${rollbackErrors.length} rollback step(s) also failed.`);
-				moveErr.phase = phase;
-				moveErr.cause = err;
-				moveErr.rollbackErrors = rollbackErrors;
-				Error.captureStackTrace(moveErr, topicTools.move);
-				throw moveErr;
-			}
-
-			err.phase = phase;
-			throw err;
+		// Update entry in recent topics zset — must come after hash update
+		if (oldCid === -1 || cid === -1) {
+			Topics.updateRecent(tid, topicData.lastposttime); // no await req'd
 		}
 
 		const hookData = _.clone(data);
@@ -393,16 +301,6 @@ module.exports = function (Topics) {
 		hookData.tid = tid;
 
 		plugins.hooks.fire('action:topic.move', hookData);
-
-		return {
-			tid: tid,
-			fromCid: oldCid,
-			toCid: cid,
-			uid: data.uid,
-			topicUid: topicData.uid,
-			mainPid: topicData.mainPid,
-			deleted: topicData.deleted,
-		};
 	};
 
 	topicTools.share = async function (tid, uid, timestamp = Date.now()) {

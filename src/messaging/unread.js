@@ -66,11 +66,19 @@ module.exports = function (Messaging) {
 	};
 
 	Messaging.markUnread = async (uids, roomId) => {
-		// Remote users don't have (un)read states
 		uids = uids.filter(uid => utils.isNumber(uid));
+		if (!uids.length) {
+			return;
+		}
 
 		const exists = await Messaging.roomExists(roomId);
 		if (!exists) {
+			return;
+		}
+
+		const inRoom = await Messaging.isUsersInRoom(uids, roomId);
+		uids = uids.filter((uid, index) => inRoom[index]);
+		if (!uids.length) {
 			return;
 		}
 		const keys = uids.map(uid => `uid:${uid}:chat:rooms:unread`);

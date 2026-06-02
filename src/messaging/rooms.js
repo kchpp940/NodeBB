@@ -11,6 +11,7 @@ const plugins = require('../plugins');
 const privileges = require('../privileges');
 const meta = require('../meta');
 const io = require('../socket.io');
+const socketHelpers = require('../socket.io/helpers');
 const cache = require('../cache');
 const cacheCreate = require('../cache/lru');
 const utils = require('../utils');
@@ -124,7 +125,7 @@ module.exports = function (Messaging) {
 					['chat:rooms:public', now, roomId],
 					['chat:rooms:public:order', roomId, roomId],
 				]) :
-				Messaging.addRoomToUsers(roomId, [uid].concat(data.uids), now),
+				Messaging.addRoomToUsers(roomId, [uid].concat(data.uids), now, true),
 		]);
 
 		cache.del([
@@ -331,7 +332,33 @@ module.exports = function (Messaging) {
 			...groupChats.map(id => [`chat:room:${id}`, { groupChat: 1, userCount: countMap[id] }]),
 			...privateChats.map(id => [`chat:room:${id}`, { groupChat: 0, userCount: countMap[id] }]),
 		]);
-		roomUidCache.del(roomIds.map(id => `chat:room:${id}:users`));
+		roomUidCache.del([
+			...roomIds.map(id => `chat:room:${id}:users`),
+			...roomIds.map(id => `chat:room:${id}:uids:all`),
+			...roomIds.map(id => `chat:room:${id}:uids:online:all`),
+		]);
+	}
+
+	async function leaveCleanup(uids, roomId) {
+		await Promise.all([
+			db.sortedSetRemove([
+				`chat:room:${roomId}:uids`,
+				`chat:room:${roomId}:owners`,
+				`chat:room:${roomId}:uids:online`,
+			], uids),
+			db.sortedSetsRemove(
+				uids.flatMap(uid => [
+					`uid:${uid}:chat:rooms`,
+					`uid:${uid}:chat:rooms:unread`,
+				]),
+				roomId
+			),
+			Promise.all(uids.map(uid => db.deleteObjectField(`uid:${uid}:chat:rooms:read`, roomId))),
+			Promise.all(uids.map(uid => db.deleteObjectField(`chat:room:${roomId}:notification:settings`, uid))),
+			socketHelpers.removeSocketsFromRoomByUids(uids, roomId),
+		]);
+		await Messaging.pushUnreadCount(uids);
+		socketHelpers.emitToUids('event:chats.roomLeave', { roomId: roomId }, uids);
 	}
 
 	Messaging.leaveRoom = async (uids, roomId) => {
@@ -340,18 +367,11 @@ module.exports = function (Messaging) {
 		);
 		uids = uids.filter((uid, index) => isInRoom[index]);
 
-		const keys = uids
-			.map(uid => `uid:${uid}:chat:rooms`)
-			.concat(uids.map(uid => `uid:${uid}:chat:rooms:unread`));
+		if (!uids.length) {
+			return;
+		}
 
-		await Promise.all([
-			db.sortedSetRemove([
-				`chat:room:${roomId}:uids`,
-				`chat:room:${roomId}:owners`,
-				`chat:room:${roomId}:uids:online`,
-			], uids),
-			db.sortedSetsRemove(keys, roomId),
-		]);
+		await leaveCleanup(uids, roomId);
 		if (await joinLeaveMessagesEnabled(roomId)) {
 			await Promise.all(
 				uids.map(uid => Messaging.addSystemMessage('user-leave', uid, roomId))
@@ -367,18 +387,8 @@ module.exports = function (Messaging) {
 		if (!roomIds.length) {
 			return;
 		}
-		const roomKeys = [
-			...roomIds.map(roomId => `chat:room:${roomId}:uids`),
-			...roomIds.map(roomId => `chat:room:${roomId}:owners`),
-			...roomIds.map(roomId => `chat:room:${roomId}:uids:online`),
-		];
-		await Promise.all([
-			db.sortedSetsRemove(roomKeys, uid),
-			db.sortedSetRemove([
-				`uid:${uid}:chat:rooms`,
-				`uid:${uid}:chat:rooms:unread`,
-			], roomIds),
-		]);
+
+		await Promise.all(roomIds.map(roomId => leaveCleanup([uid], roomId)));
 
 		await Promise.all(roomIds.map(async (roomId) => {
 			await updateOwner(roomId);

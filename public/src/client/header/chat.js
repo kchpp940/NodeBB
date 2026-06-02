@@ -27,6 +27,9 @@ define('forum/header/chat', [
 		socket.removeListener('event:chats.roomRename', onRoomRename);
 		socket.on('event:chats.roomRename', onRoomRename);
 
+		socket.removeListener('event:chats.roomLeave', onRoomLeave);
+		socket.on('event:chats.roomLeave', onRoomLeave);
+
 		socket.on('event:unread.updateChatCount', async function (data) {
 			if (data) {
 				const [chatModule, chatPage] = await app.require(['chat', 'forum/chats']);
@@ -65,6 +68,10 @@ define('forum/header/chat', [
 
 	function onRoomRename(data) {
 		requireAndCall('onRoomRename', data);
+	}
+
+	function onRoomLeave({ roomId }) {
+		$('[component="chat/list"] [data-roomid="' + roomId + '"]').remove();
 	}
 
 	async function requireAndCall(method, param) {
